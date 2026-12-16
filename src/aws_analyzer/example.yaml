@@ -1,0 +1,42 @@
+# Settings for aws-analyzer. Save as ~/.config/aws-analyzer/config.yaml
+# Every setting is optional. Keep your own copy private: it names real resources.
+
+# AWS profile to scan with. It only needs read access.
+# profile: aws-analyzer
+
+# Added to the commands it prints, since the scanning profile cannot delete anything.
+# command_profile: admin
+
+# Scan only these regions. Leave out to scan every enabled region.
+# regions: [us-east-1, eu-west-1]
+
+# Kinds of machine, with their own limits. The first match wins.
+# Patterns ignore case and are compared with the ID, name, key pair, security groups,
+# instance profile, and each tag written as "key=value". Put them in quotes.
+machines: []
+#  - name: Build agents
+#    match: ["build-*", "role=ci"]
+#    max_age_hours: 24     # expected to be gone by then
+#    usual_hours: 0.5      # 9 in 10 are gone by then; reports ones well past it early
+#    disposable: true      # safe to lose, so print a terminate command when long idle
+#  - name: Databases
+#    match: ["role=database"]
+#    max_age_hours: 8760
+
+# Never report these.
+keep: []
+#  - match: "bastion-*"
+#    reason: Used for emergency access
+#  - i-0123456789abcdef0
+
+# Limits, with their defaults.
+max_age_hours: 168          # warn about running instances older than this
+idle_after_hours: 24        # idle after this long without a busy hour
+command_after_hours: 168    # print removal commands only after this long idle or stopped (168 or more)
+busy_cpu_percent: 10        # an hour is busy at this average CPU...
+busy_network_mb: 100        # ...or this much network traffic
+metric_days: 14             # how far back to look
+large_storage_gb: 100       # stopped or unattached storage of this size is HIGH
+snapshot_age_days: 90
+spike_percent: 50           # a day is a spike when it costs this much more than usual...
+spike_min_dollars: 20       # ...and at least this many dollars more

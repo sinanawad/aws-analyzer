@@ -1,0 +1,43 @@
+[project]
+name = "aws-analyzer"
+version = "0.1.0"
+description = "Read-only advisor that finds AWS resources wasting money"
+readme = "README.md"
+authors = [
+    { name = "sinanawad" }
+]
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = [
+    "boto3>=1.45.1",
+    "pyyaml>=6.0.5",
+    "rich>=15.0.0",
+    "textual>=8.2.8",
+]
+
+[project.urls]
+Repository = "https://github.com/sinanawad/aws-analyzer"
+
+[project.scripts]
+aws-analyzer = "aws_analyzer.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "moto[cloudwatch,ec2,elb,elbv2,logs,rds,sts]>=5.2.7",
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
