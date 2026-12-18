@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 from datetime import UTC, date, datetime
+from importlib.metadata import version
 from pathlib import Path
 
 from rich.console import Console
@@ -51,6 +52,7 @@ def parser() -> argparse.ArgumentParser:
         "--example-config", action="store_true", help="print a settings file to start from"
     )
     p.add_argument("--tui", action="store_true", help="guided walkthrough in the terminal")
+    p.add_argument("--version", action="version", version=f"aws-analyzer {version('aws-analyzer')}")
     p.add_argument(
         "--command-profile", metavar="NAME", help="add --profile NAME to the commands it prints"
     )

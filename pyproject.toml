@@ -1,6 +1,6 @@
 [project]
 name = "aws-analyzer"
-version = "0.1.0"
+version = "0.2.0"
 description = "Read-only advisor that finds AWS resources wasting money"
 readme = "README.md"
 authors = [

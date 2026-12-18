@@ -165,3 +165,10 @@ def test_demo_explains_a_spike():
     code, text = run("why", "--demo")
     assert code == 0
     assert "build-server" in text and "24 not seen ending" in text
+
+
+def test_version(capsys):
+    with pytest.raises(SystemExit) as e:
+        cli.parser().parse_args(["--version"])
+    assert e.value.code == 0
+    assert capsys.readouterr().out.startswith("aws-analyzer 0.")
