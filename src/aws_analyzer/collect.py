@@ -54,6 +54,15 @@ def explain(e: Exception) -> str:
     return str(e)
 
 
+def brief(e: Exception) -> str:
+    """Like `explain`, without the text AWS adds: it can name the account and the caller."""
+    if isinstance(e, ClientError):
+        err = e.response.get("Error", {})
+        denied = re.search(r"not authorized to perform: ?([\w-]+:\w+)", err.get("Message", ""))
+        return f"missing permission {denied[1]}" if denied else str(err.get("Code", "error"))
+    return type(e).__name__
+
+
 def tags_of(item: dict, key: str = "Tags") -> dict[str, str]:
     return {t["Key"]: t.get("Value", "") for t in item.get(key) or []}
 
@@ -198,6 +207,15 @@ class RegionScanner:
                 i.samples = job.result()
         return found
 
+    def running(self) -> list[Instance]:
+        """Only what is running now, without the metrics. One request for each page."""
+        state = {"Name": "instance-state-name", "Values": ["running"]}
+        pages = self.aws.pages(
+            "ec2", self.region, "describe_instances", "Reservations", Filters=[state]
+        )
+        found = {i["InstanceId"]: self._instance(i) for res in pages for i in res["Instances"]}
+        return list(found.values())
+
     def _instance(self, i: dict) -> Instance:
         tags = tags_of(i)
         nics = i.get("NetworkInterfaces", [])
@@ -222,6 +240,7 @@ class RegionScanner:
             tags=tags,
             type=i["InstanceType"],
             state=i["State"]["Name"],
+            launched=i["LaunchTime"],
             stopped_since=stopped_since(i.get("StateTransitionReason", "")),
             key_pair=i.get("KeyName", ""),
             security_groups=[g.get("GroupName", "") for g in i.get("SecurityGroups", [])],
@@ -503,6 +522,22 @@ def account_id(aws: Aws, region: str) -> str:
 def enabled_regions(aws: Aws, region: str) -> list[str]:
     regions = aws.client("ec2", region).describe_regions()["Regions"]
     return sorted(r["RegionName"] for r in regions)
+
+
+def running_instances(
+    aws: Aws, regions: list[str], now: datetime
+) -> tuple[list[Instance], list[ScanError]]:
+    """Everything running in these regions, and the regions that could not be read."""
+
+    def one(region: str):
+        try:
+            return RegionScanner(aws, region, now).running(), []
+        except AWS_ERRORS as e:
+            return [], [ScanError(region, "running instances", brief(e))]
+
+    with ThreadPoolExecutor(min(8, len(regions) or 1)) as pool:
+        results = list(pool.map(one, regions))
+    return [i for found, _ in results for i in found], [e for _, errs in results for e in errs]
 
 
 def scan_regions(

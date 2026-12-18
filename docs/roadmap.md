@@ -11,8 +11,8 @@
 - **Now:** each person installs it with `uv tool install git+https://github.com/sinanawad/aws-analyzer` and uses their own AWS sign-in.
 - **Shared settings:** let a team keep its machine rules and keep list in one YAML file, passed with `--config`. Keep that file in a
   private repository, because it names real resources.
-- **Later:** one scheduled run with a read-only role, posting a short summary to chat when something changes. This
-  replaces everyone scanning separately, and is what catches a spike while it is still happening.
+- **Scheduled:** `aws-analyzer guard` from any scheduler with a read-only role catches a runaway while it is
+  still happening. Still to come: posting a short summary to chat when something changes.
 
 ## Rules to keep
 - It never changes AWS. People run the commands themselves.

@@ -9,9 +9,9 @@ from datetime import UTC, date, datetime
 
 from boto3.session import Session
 
-from . import config, demo
+from . import config, demo, guard
 from .checks import Result, check_all
-from .collect import Aws, account_id, enabled_regions, scan_regions
+from .collect import Aws, account_id, enabled_regions, running_instances, scan_regions
 from .daily import Daily, DailyCosts, paid_disk_speed
 from .history import CostHistory, History, HistoryError
 from .models import RegionData, ScanError
@@ -31,6 +31,7 @@ class Outcome:
     errors: list[ScanError] = field(default_factory=list)
     demo: bool = False
     profile: str = ""
+    watch: guard.Watch | None = None  # None: no limits are set
 
     @property
     def why_options(self) -> str:
@@ -61,7 +62,10 @@ def gather(
         if daily and do_scan:
             result.findings += paid_disk_speed(daily)
         names = [d.region for d in scanned]
-        return Outcome(demo.ACCOUNT, now, names, scanned, result, history, daily, errors, True)
+        watch = _watch(cfg, scanned, prices, now, True)
+        return Outcome(
+            demo.ACCOUNT, now, names, scanned, result, history, daily, errors, True, watch=watch
+        )
 
     status("Connecting to AWS")
     session = Session(profile_name=cfg.scan_profile(profile))
@@ -100,9 +104,59 @@ def gather(
     if daily and do_scan:
         result.findings += paid_disk_speed(daily)
     errors += result.errors + prices.errors + prices.spot_errors
+    watch = _watch(cfg, scanned, prices, now) if do_scan else None
     return Outcome(
-        account, now, names, scanned, result, history, daily, errors, profile=profile or ""
-    )
+        account, now, names, scanned, result, history, daily, errors, profile=profile or "",
+        watch=watch,
+    )  # fmt: skip
+
+
+def _watch(cfg: config.Config, scanned: list[RegionData], prices, now: datetime, is_demo=False):
+    """The limits `guard` checks, measured on what a full scan already read."""
+    if not guard.has_alerts(cfg):
+        return None
+    running = [i for d in scanned for i in d.instances or [] if i.state == "running"]
+    fleets, total, unsure = guard.evaluate(cfg, running, prices.instance_rate, now)
+    unread = [
+        ScanError(d.region, "running instances", "could not be read")
+        for d in scanned
+        if d.instances is None
+    ]
+    names = [d.region for d in scanned]
+    return guard.Watch(now, names, fleets, total, [*unread, *unsure], is_demo)
+
+
+def watch(
+    cfg: config.Config,
+    profile: str | None = None,
+    regions: list[str] | None = None,
+    use_demo: bool = False,
+    status: Callable[[str], None] = lambda _: None,
+) -> guard.Watch:
+    """What is running right now, against the limits in the settings. One listing per region."""
+    now = datetime.now(UTC)
+    if use_demo:
+        cfg, prices = demo.config(), demo.DemoPrices()
+        running = [i for d in demo.regions(now) for i in d.instances or [] if i.state == "running"]
+        names, errors = [d.region for d in demo.regions(now)], []
+    else:
+        if not guard.has_alerts(cfg):
+            raise config.ConfigError(
+                "guard has no limits to check. Add 'alerts' to the settings: "
+                "see aws-analyzer --example-config"
+            )
+        status("Connecting to AWS")
+        session = Session(profile_name=cfg.scan_profile(profile))
+        aws = Aws(session)
+        home = session.region_name or "us-east-1"
+        prices = aws_prices(aws, config.cache_dir() / account_id(aws, home) / "prices", now)
+        names = list(dict.fromkeys(regions or cfg.regions or enabled_regions(aws, home)))
+        status(f"Listing running instances in {len(names)} regions")
+        running, errors = running_instances(aws, names, now)
+    fleets, total, unsure = guard.evaluate(cfg, running, prices.instance_rate, now)
+    # A price that could not be read matters only where a price limit depends on it, and
+    # `evaluate` reports exactly those. Count limits keep working through a pricing outage.
+    return guard.Watch(now, names, fleets, total, [*errors, *unsure], use_demo)
 
 
 def explain_day(

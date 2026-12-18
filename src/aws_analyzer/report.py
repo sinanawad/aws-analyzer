@@ -22,6 +22,7 @@ from rich.text import Text
 from .checks import Group, Result, group, span
 from .daily import SHOWN_DAYS, Daily, describe
 from .gather import Outcome
+from .guard import Fleet, Watch
 from .history import DEFAULT_MONTHS, REQUEST_COST, History
 from .models import HIGH, LOW, MEDIUM, Finding, RegionData, ScanError
 from .why import Answer
@@ -299,7 +300,7 @@ class Report:
         if f.note:
             body.append(Text(clean(f.note), style="yellow"))
         lines = self.commands(g)
-        if lines:
+        if lines and commands:
             body.append(
                 Text(
                     "Check first, then run:" if f.quiet else "Check for data you need, then run:",
@@ -458,6 +459,107 @@ class Report:
             place = ", ".join(where) if len(where) <= 3 else f"{len(where)} regions"
             table.add_row(Text(clean(check)), place, Text(clean(reason)))
         self.c.print(table)
+
+
+def rate_text(rate: float, unpriced: int) -> str:
+    text = f"${rate:,.2f}/hour"
+    return f"at least {text}, {unpriced} with no known price" if unpriced else text
+
+
+def guard_text(w: Watch, console: Console, show_ids: bool = False) -> None:
+    """Names only the rules from the settings, never the account or what is in it."""
+    head = Text.assemble(("AWS Analyzer guard", "bold"), f"   {len(w.regions)} regions")
+    head.append(f"   {w.now:%Y-%m-%d %H:%M} UTC")
+    if w.demo:
+        head.append("\nDEMO: made-up data, not your account", style="bold yellow")
+    console.print(Panel(head, box=box.ROUNDED, border_style="blue"))
+    reached = len(w.reached)
+    if reached:
+        console.print(
+            f"ALERT: {reached} limit{'s' if reached != 1 else ''} reached", style="bold red"
+        )
+    elif w.errors:
+        console.print("INCOMPLETE: no limit reached in what could be read", style="bold yellow")
+    else:
+        console.print("OK: nothing is over its limits", style="bold green")
+    for f in [*w.fleets, w.total]:
+        console.print()
+        line = Text.assemble((clean(f.name), "bold"), f"   {len(f.members)} running")
+        if f.members:
+            line.append(f"   {rate_text(f.rate, f.unpriced)}   oldest up {span(f.oldest)}")
+        console.print(line)
+        if f.members and f is not w.total:
+            kinds = ", ".join(f"{n} {clean(t)}" for t, n in f.types.most_common())
+            where = ", ".join(f"{n} in {r}" for r, n in sorted(f.regions.items()))
+            console.print(Text(f"   {kinds} · {where}", style="dim"))
+        for c in f.checks:
+            seen = f"${c.rate:,.2f}/hour" if c.alert.count is None else f"{c.count}"
+            mark, style = ("ALERT", "bold red") if c.reached else ("ok", "green")
+            console.print(Text.assemble("   ", (mark, style), f"   limit {c.alert}: now {seen}"))
+        if show_ids and f is not w.total:
+            for m in sorted(f.members, key=lambda m: -m.hours):
+                i = m.instance
+                console.print(Text(f"   {i.id}  {i.type}  {i.region}  up {span(m.hours)}"))
+    if w.errors:
+        console.print()
+        console.print("Not checked, so a limit could be passed there:", style="yellow")
+        for e in w.errors:
+            console.print(Text(f"   {e.region}: {clean(e.check)}: {clean(e.reason)}"))
+    if reached:
+        console.print()
+        console.print(
+            "A machine that has been up a long time may still be busy. Check what it is doing, "
+            "and with its owner, before stopping anything."
+        )
+
+
+def guard_json(w: Watch, show_ids: bool = False) -> str:
+    def fleet(f: Fleet) -> dict:
+        item = {
+            "name": f.name,
+            "running": len(f.members),
+            "usd_per_hour": f.rate,
+            "unpriced": f.unpriced,
+            "oldest_hours": round(f.oldest, 2),
+            "types": dict(f.types),
+            "regions": dict(f.regions),
+            "limits": [
+                {
+                    "after_hours": c.alert.after_hours,
+                    "count": c.alert.count,
+                    "usd_per_hour": c.alert.usd_per_hour,
+                    "now_count": c.count,
+                    "now_usd_per_hour": c.rate,
+                    "reached": c.reached,
+                    "unsure": c.unsure,
+                }
+                for c in f.checks
+            ],
+        }
+        if show_ids and f is not w.total:
+            item["instances"] = [
+                {
+                    "id": m.instance.id,
+                    "type": m.instance.type,
+                    "region": m.instance.region,
+                    "hours": round(m.hours, 2),
+                }
+                for m in sorted(f.members, key=lambda m: -m.hours)
+            ]
+        return item
+
+    return json.dumps(
+        {
+            "time": w.now.isoformat(),
+            "status": "ALERT" if w.reached else "INCOMPLETE" if w.errors else "OK",
+            "complete": not w.errors,
+            "regions": w.regions,
+            "fleets": [fleet(f) for f in w.fleets],
+            "total": fleet(w.total),
+            "not_checked": [asdict(e) for e in w.errors],
+        },
+        indent=2,
+    )
 
 
 def to_json(o: Outcome, command_profile: str = "") -> str:

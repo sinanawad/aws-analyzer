@@ -8,11 +8,15 @@ from __future__ import annotations
 import argparse
 import io
 import os
+import sys
+import webbrowser
 from collections.abc import Callable
 from dataclasses import dataclass
 
 from botocore.session import Session as BotocoreSession
 from rich.console import Console
+from rich.padding import Padding
+from rich.table import Table
 from rich.text import Text
 from textual import on, work
 from textual.app import App, ComposeResult
@@ -36,11 +40,23 @@ from textual.widgets import (
 )
 
 from . import config, demo
+from .advice import advise, console_url
 from .checks import Group, group, span
 from .collect import AWS_ERRORS, explain
 from .gather import Outcome, gather
 from .models import HIGH, MEDIUM
-from .report import Report, by_cost, clean, money, quiet, short_date, split
+from .report import (
+    Report,
+    by_cost,
+    clean,
+    guard_text,
+    money,
+    quiet,
+    short_date,
+    split,
+    total_text,
+    with_profile,
+)
 
 DEMO = "Demo, with made-up data"
 DEFAULT = "Default credentials (environment or instance role)"
@@ -68,6 +84,36 @@ def short_cost(g: Group) -> str:
     return money(sum(c or 0 for c in costs)) + ("+" if partial else "")
 
 
+def label(g: Group, room: int = 44) -> str:
+    """What tells this row from the ones around it. Names often differ only at the end."""
+    r = g.first.resource
+    text = clean(r.name or r.id)
+    if len(text) > room:
+        head = room // 3
+        text = f"{text[:head]}…{text[-(room - head - 1) :]}"
+    if len(g.findings) > 1 and any(f.resource.name != r.name for f in g.findings[1:]):
+        text += " and others"
+    return text
+
+
+def can_open_browser() -> bool:
+    """Over SSH, or without a desktop, 'open' would start nothing or a text browser."""
+    if os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"):
+        return False
+    desktop = sys.platform in ("darwin", "win32") or bool(
+        os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+    )
+    if not desktop:
+        return False
+    try:
+        browser = webbrowser.get()
+    except webbrowser.Error:
+        return False
+    # A plain GenericBrowser is a console one such as w3m, which would take over this terminal.
+    in_terminal = type(browser) is webbrowser.GenericBrowser
+    return not in_terminal
+
+
 @dataclass
 class Step:
     title: str
@@ -87,6 +133,12 @@ def paint_overview(r: Report, o: Outcome) -> None:
         s = o.daily.spikes[0]
         r.c.print(f"Last cost spike: {short_date(s.peak)}, {money(s.extra)} more than usual.")
     r.c.print(f"Instances: {sum(len(d.instances or []) for d in o.scanned)}")
+    if o.watch:
+        reached = len(o.watch.reached)
+        r.c.print(
+            f"Limits reached: {reached}" if reached else "Limits: none reached",
+            style="bold red" if reached else "",
+        )
     months = o.history.visible() if o.history else []
     if o.history and months:
         spend = money(o.history.spend(months[-1]), o.history.currency)
@@ -100,12 +152,22 @@ def paint_overview(r: Report, o: Outcome) -> None:
     r.coverage()
 
 
-def paint_review(r: Report, o: Outcome) -> None:
-    _, review = split(o.result.findings)
-    if review:
-        r.review(review)
+def paint_limits(r: Report, o: Outcome) -> None:
+    if o.watch:
+        guard_text(o.watch, r.c, show_ids=True)
+        r.c.print(
+            "\nMeasured on this scan. To check only these limits, in seconds and from a "
+            "scheduler: aws-analyzer guard",
+            style="dim",
+        )
     else:
-        r.c.print("Nothing here.", style="green")
+        r.c.print("No limits are set, so there is nothing to check here.")
+        r.c.print(
+            "\nAdd 'alerts' to a kind of machine in your settings to be warned when too many "
+            "are running, or when they cost too much an hour.\n"
+            "To see how: aws-analyzer --example-config",
+            style="dim",
+        )
 
 
 def paint_history(r: Report, o: Outcome) -> None:
@@ -166,6 +228,10 @@ def paint_rules(r: Report, cfg: config.Config) -> None:
     r.c.print("To start one: aws-analyzer --example-config", style="dim")
 
 
+KEYS = (
+    "The keys below open it in the AWS console or copy what is shown. [b]Tab[/b] moves to the "
+    "details so the arrow keys scroll them."
+)
 STEPS = [
     Step(
         "Overview",
@@ -175,25 +241,29 @@ STEPS = [
     ),
     Step(
         "Likely waste",
-        "Start here to save money. Near-identical resources share a row. Choose a row to see why "
-        "it was flagged, and press [b]c[/b] to copy its commands. Nothing is ever run for you.",
+        "Start here to save money. Near-identical resources share a row. Nothing is ever run for "
+        "you. " + KEYS,
     ),
     Step(
         "Worth a look",
-        "Busy, very new, or hard to judge, so there are no removal commands. Old images may "
-        "still be used by build systems: check before deleting.",
-        paint_review,
+        "Busy, very new, or hard to judge, so there are no removal commands. " + KEYS,
     ),
     Step(
         "Quiet costs",
         "Things in use that may cost more than they need to: fast disks, logs kept forever, and "
-        "traffic that could be free. Press [b]c[/b] to copy commands.",
+        "traffic that could be free. " + KEYS,
     ),
     Step(
         "Instances",
         "Every instance and what identifies it. Use these names and tags to spot owners and to "
         "write your own rules.",
         lambda r, o: r.inventory(o.scanned),
+    ),
+    Step(
+        "Limits",
+        "Is a kind of machine running away right now? Counts what is running against the "
+        "limits in your settings. It only warns.",
+        paint_limits,
     ),
     Step(
         "Cost spikes",
@@ -217,7 +287,7 @@ STEPS = [
         "How the tool decides, and how to hide resources you want to keep.",
     ),
 ]
-WASTE, QUIET = 1, 3
+WASTE, REVIEW, QUIET = 1, 2, 3
 RULES = len(STEPS) - 1
 
 
@@ -316,17 +386,21 @@ class ScanScreen(Screen[Outcome | str]):
 class GuideScreen(Screen):
     BINDINGS = [
         Binding("n", "step(1)", "Next"),
-        Binding("p", "step(-1)", "Previous"),
-        Binding("c", "copy", "Copy commands"),
+        Binding("p", "step(-1)", "Previous", show=False),
+        Binding("o", "open", "Console"),
+        Binding("l", "link", "Link"),
+        Binding("k", "checks", "Checks"),
+        Binding("c", "copy", "Commands"),
         Binding("escape", "back", "New scan"),
     ]
 
     def __init__(self, outcome: Outcome):
         super().__init__()
         self.outcome = outcome
-        waste, _ = split(outcome.result.findings)
+        waste, review = split(outcome.result.findings)
         self.lists: dict[int, list[Group]] = {
             WASTE: group(waste),
+            REVIEW: group(review),
             QUIET: by_cost(quiet(outcome.result.findings)),
         }
         self.filled = -1
@@ -360,16 +434,18 @@ class GuideScreen(Screen):
         self.filled = self.step
         table = self.query_one(DataTable)
         table.clear(columns=True)
-        table.add_columns("Severity", "What", "Region", "Count", "Est. cost")
+        table.add_columns("Severity", "What", "Name or ID", "Est. cost", "Count", "Region")
         colours = {HIGH: "bold red", MEDIUM: "yellow"}
+        room = 44 if self.size.width >= 110 else 24
         for g in self.groups:
             f = g.first
             table.add_row(
                 Text("QUIET" if f.quiet else f.severity, style=colours.get(f.severity, "cyan")),
-                f.kind,
-                f.resource.region,
-                str(len(g.findings)),
+                Text(f.kind),
+                Text(label(g, room)),
                 Text(short_cost(g), justify="right"),
+                str(len(g.findings)),
+                Text(clean(f.resource.region)),
             )
 
     def on_resize(self) -> None:
@@ -398,10 +474,39 @@ class GuideScreen(Screen):
 
         self.query_one("#body", Static).update(draw(width, paint))
         g = self.current() if browsing else None
-        lines = self.report(Console(file=io.StringIO())).commands(g) if g else []
+        lines = self.copyable(g) if g else Text()
         self.query_one("#commands").display = bool(lines)
-        self.query_one("#lines", Static).update(Text("\n".join(lines), style="green"))
+        self.query_one("#lines", Static).update(lines)
         self.refresh_bindings()
+
+    def links(self, g: Group) -> list[str]:
+        return [u for f in g.findings if (u := console_url(f.resource))]
+
+    def checks(self, g: Group) -> list[str]:
+        """Read-only, so they carry the profile that scanned, not the one that can delete."""
+        return with_profile(advise(g.first, self.outcome.now).checks, self.outcome.profile)
+
+    def commands(self, g: Group) -> list[str]:
+        return self.report(Console(file=io.StringIO())).commands(g)
+
+    def copyable(self, g: Group) -> Text:
+        """One line each and never wrapped, so the mouse can select a whole link or command."""
+        out, many = Text(), len(g.findings) > 1
+
+        def block(title: str, lines: list[str], style: str) -> None:
+            if lines:
+                out.append(f"{title}\n", "dim")
+                out.append("\n".join(lines) + "\n\n", style)
+
+        account = f"Sign in to account {self.outcome.account} first."
+        each = " One link for each, in the order above." if many else ""
+        block(f"In the AWS console (o opens, l copies). {account}{each}", self.links(g), "blue")
+        first = f" These are for {g.first.resource.id}." if many else ""
+        block(f"Checks that only read (k copies).{first}", self.checks(g), "cyan")
+        act = "To change it" if g.first.quiet else "To remove it"
+        block(f"{act}, once you are sure (c copies).", self.commands(g), "green")
+        out.rstrip()
+        return out
 
     def current(self) -> Group | None:
         row = self.query_one(DataTable).cursor_row
@@ -411,12 +516,48 @@ class GuideScreen(Screen):
         g = self.current()
         if g:
             report.card(g, commands=False)
+            self.paint_advice(report, g)
             if g.commands:
+                report.c.print()
                 report.command_advice(self.outcome.account)
+            storage = [f for x in self.groups for f in x.findings if f.upper_bound]
+            if self.step == REVIEW and storage:
+                report.c.print()
+                report.c.print(
+                    f"All old snapshots and images in this list: at most {total_text(storage)}. "
+                    "Snapshots share data, so the real cost is usually lower.",
+                    style="dim",
+                )
         elif self.outcome.errors:
             report.c.print("Nothing found in the parts that could be checked.", style="yellow")
         else:
             report.c.print("Nothing found here.", style="green")
+
+    def paint_advice(self, report: Report, g: Group) -> None:
+        a, c, many = advise(g.first, self.outcome.now), report.c, len(g.findings) > 1
+        if a.meaning:
+            c.print()
+            c.print(Text(a.meaning))
+        if a.facts:
+            c.print()
+            alike = f", for the first of {len(g.findings)}. The others are alike" if many else ""
+            c.print(Text(f"What is known{alike}", style="bold"))
+            table = Table(box=None, show_header=False, padding=(0, 2, 0, 0))
+            table.add_column(style="dim", no_wrap=True)
+            table.add_column(overflow="fold")
+            for name, value in a.facts:
+                table.add_row(name, Text(clean(value)))
+            c.print(Padding(table, (0, 0, 0, 3)))
+        if a.steps:
+            c.print()
+            c.print(
+                Text(
+                    "Before you change it" if g.first.quiet else "Before you remove it",
+                    style="bold",
+                )
+            )
+            for n, step in enumerate(a.steps, 1):
+                c.print(Padding(Text(f"{n}. {step}"), (0, 0, 0, 3)))
 
     @on(ListView.Highlighted, "#steps")
     def choose_step(self, event: ListView.Highlighted) -> None:
@@ -442,13 +583,59 @@ class GuideScreen(Screen):
         steps.focus()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        if action == "copy":
+        if action in ("copy", "open", "link", "checks"):
             return self.step in self.lists
         return True
 
+    def action_open(self) -> None:
+        g = self.current()
+        links = self.links(g) if g else []
+        if not links:
+            self.notify("This one has no page of its own in the console.", severity="warning")
+        elif not can_open_browser():
+            self.action_link()
+        else:
+            self.app.open_url(links[0])
+            rest = f" It is the first of {len(links)}: l copies them all." if links[1:] else ""
+            self.notify(
+                f"Sign in to account {self.outcome.account} there if it asks.{rest}",
+                title="Opened in your browser",
+                timeout=8,
+            )
+
+    def action_link(self) -> None:
+        g = self.current()
+        links = self.links(g) if g else []
+        if not links:
+            self.notify("This one has no page of its own in the console.", severity="warning")
+            return
+        self.app.copy_to_clipboard("\n".join(links))
+        self.notify(
+            f"Paste into a browser signed in to account {self.outcome.account}. If pasting "
+            "gives nothing, select the link with the mouse instead.",
+            title=f"Copied {len(links)} link{'s' if len(links) > 1 else ''}",
+            timeout=8,
+        )
+
+    def action_checks(self) -> None:
+        g = self.current()
+        checks = self.checks(g) if g else []
+        if not checks:
+            self.notify(
+                "No commands to check this one. Its notes say what to look at.", severity="warning"
+            )
+            return
+        self.app.copy_to_clipboard("\n".join(checks))
+        self.notify(
+            "They only read, and change nothing.",
+            title=f"Copied {len(checks)} check{'s' if len(checks) > 1 else ''}: "
+            + g.first.resource.id,
+            timeout=8,
+        )
+
     def action_copy(self) -> None:
         g = self.current()
-        commands = self.report(Console(file=io.StringIO())).commands(g) if g else []
+        commands = self.commands(g) if g else []
         if not commands:
             self.notify("This one has no commands. Its note says why.", severity="warning")
             return

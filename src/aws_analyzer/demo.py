@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, timedelta
 
 from .collect import GIB
-from .config import Config, MachineRule
+from .config import Alert, Config, MachineRule
 from .daily import STORAGE, Daily, add_drivers, find_spikes
 from .history import MAX_MONTHS, History, label, month_start
 from .learn import Seen
@@ -28,8 +28,9 @@ ACCOUNT = "000000000000"
 
 def config(command_profile: str = "") -> Config:
     rule = MachineRule(
-        "Build agents", ["build-*"], max_age_hours=24, usual_hours=0.5, disposable=True
-    )
+        "Build agents", ["build-*"], max_age_hours=24, usual_hours=0.5, disposable=True,
+        alerts=[Alert(usd_per_hour=0.5), Alert(after_hours=6, count=1)],
+    )  # fmt: skip
     return Config(command_profile=command_profile, machines=[rule])
 
 
@@ -39,6 +40,9 @@ class DemoPrices:
 
     def instance(self, i):
         return {"m5.2xlarge": 280.3, "c5.xlarge": 124.1, "t3.large": 60.7}[i.type]
+
+    def instance_rate(self, i):
+        return self.instance(i) / 730
 
     def volume(self, v):
         return v.size_gb * 0.08 + (v.iops * 0.065 if v.type == "io2" else 0)
@@ -144,6 +148,9 @@ def regions(now: datetime) -> list[RegionData]:
                        type="gp3", state="in-use"),
                 Volume("vol-0demo00000000b2", virginia, "build-cache", ago(150), size_gb=1000,
                        type="gp3", state="available"),
+                Volume("vol-0demo00000000b3", virginia, "test-runner-scratch", ago(0.03),
+                       {"Name": "test-runner-scratch", "created-by": "test-runner"},
+                       size_gb=100, type="io2", iops=5000, state="available"),
             ],
             snapshots=[], images=[],
             ips=[ElasticIp("eipalloc-0demo000000b1", virginia, address="192.0.2.10")],

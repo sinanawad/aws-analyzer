@@ -19,11 +19,18 @@ machines: []
 #    max_age_hours: 24     # expected to be gone by then
 #    usual_hours: 0.5      # 9 in 10 are gone by then; reports ones well past it early
 #    disposable: true      # safe to lose, so print a terminate command when long idle
+#    alerts:               # limits for `aws-analyzer guard`, on this kind of machine
+#      - {usd_per_hour: 5}             # all of them together cost this much an hour
+#      - {after_hours: 2, count: 5}    # this many have been running this long
+#      - {after_hours: 6, count: 1}
 #  - name: Databases
 #    match: ["role=database"]
 #    max_age_hours: 8760
 
-# Never report these.
+# Limits for `aws-analyzer guard`, on every running machine together.
+# alerts: [{usd_per_hour: 20}]
+
+# Never report these. They still count towards the limits above.
 keep: []
 #  - match: "bastion-*"
 #    reason: Used for emergency access

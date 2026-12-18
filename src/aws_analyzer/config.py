@@ -57,6 +57,21 @@ def matches(patterns: list[str], r: Resource) -> bool:
 
 
 @dataclass
+class Alert:
+    """A limit for `guard`, on the machines that have been running for `after_hours` or more."""
+
+    after_hours: float = 0
+    count: int | None = None  # this many of them
+    usd_per_hour: float | None = None  # or costing this much together
+
+    def __str__(self) -> str:
+        limit = f"${self.usd_per_hour:,.2f}/hour" if self.count is None else f"{self.count}"
+        return f"{limit} running" + (
+            f" {self.after_hours:g} hours or more" if self.after_hours else ""
+        )
+
+
+@dataclass
 class MachineRule:
     """A kind of instance, with its own age limit."""
 
@@ -67,6 +82,7 @@ class MachineRule:
     usual_hours: float | None = None
     # Safe to lose: the only running instances that get a terminate command.
     disposable: bool = False
+    alerts: list[Alert] = field(default_factory=list)
 
     @property
     def overdue_after(self) -> float | None:
@@ -89,6 +105,7 @@ class Config:
     regions: list[str] = field(default_factory=list)  # empty: every enabled region
     machines: list[MachineRule] = field(default_factory=list)  # the first match wins
     keep: list[Keep] = field(default_factory=list)
+    alerts: list[Alert] = field(default_factory=list)  # for every running machine together
     max_age_hours: float = 7 * 24
     idle_after_hours: float = 24
     # Print removal commands only after being idle, or stopped, for this long.
@@ -130,10 +147,10 @@ def _build(cls, raw: object, where: str):
         spot = f"{where}: '{key}'"
         if key not in cls.__dataclass_fields__:
             raise ConfigError(f"{spot} is not a setting")
-        if key in ("machines", "keep"):
+        if key in ("machines", "keep", "alerts"):
             if not isinstance(value, list):
                 raise ConfigError(f"{spot} must be a list")
-            kind = MachineRule if key == "machines" else Keep
+            kind = {"machines": MachineRule, "keep": Keep, "alerts": Alert}[key]
             # In the keep list, a bare pattern is enough.
             items = [{"match": v} if key == "keep" and isinstance(v, str) else v for v in value]
             made[key] = [
@@ -146,6 +163,13 @@ def _build(cls, raw: object, where: str):
             ok, want = _texts(value), "a list of texts"
         elif key == "disposable":
             ok, want = isinstance(value, bool), "true or false"
+        elif key == "count":
+            ok, want = (
+                isinstance(value, int) and not isinstance(value, bool) and value > 0,
+                ("a whole number, one or more"),
+            )
+        elif key == "usd_per_hour":
+            ok, want = _number(value) and value > 0, "a number above zero"
         elif key in ("name", "reason", "profile", "command_profile"):
             ok, want = isinstance(value, str), "text"
         else:
@@ -156,6 +180,8 @@ def _build(cls, raw: object, where: str):
     for key in {"match", "name"} & set(cls.__dataclass_fields__):
         if not made.get(key):
             raise ConfigError(f"{where}: '{key}' is missing")
+    if cls is Alert and ("count" in made) == ("usd_per_hour" in made):
+        raise ConfigError(f"{where}: give either 'count' or 'usd_per_hour'")
     return cls(**made)
 
 

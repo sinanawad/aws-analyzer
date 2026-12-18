@@ -38,6 +38,7 @@ class Instance(Resource):
 
     type: str = ""
     state: str = ""
+    launched: datetime | None = None  # the most recent start
     stopped_since: datetime | None = None
     key_pair: str = ""
     security_groups: list[str] = field(default_factory=list)

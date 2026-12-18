@@ -36,7 +36,7 @@ def test_demo_json():
     code, text = run("scan", "--demo", "--json")
     data = json.loads(text)
     assert code == 0 and data["complete"]
-    assert len(data["findings"]) == 11
+    assert len(data["findings"]) == 12
 
 
 def test_partial_scan_never_looks_clean(monkeypatch):

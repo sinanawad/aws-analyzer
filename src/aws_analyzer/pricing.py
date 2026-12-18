@@ -61,11 +61,12 @@ def usage_name(usagetype: str) -> str:
 
 
 def hourly(price: float | None) -> float | None:
+    """An hourly price as dollars per month."""
     return None if price is None else price * HOURS
 
 
 class Prices:
-    """Every method returns dollars per month, or None when the price is not known."""
+    """Dollars per month unless a method says otherwise. None: the price is not known."""
 
     def __init__(
         self,
@@ -127,11 +128,15 @@ class Prices:
 
     def instance(self, i: Instance) -> float | None:
         """Compute only; disks and addresses are priced separately."""
+        return hourly(self.instance_rate(i))
+
+    def instance_rate(self, i: Instance) -> float | None:
+        """Dollars per hour, exactly as AWS lists it."""
         if i.spot:
             key = (i.zone, i.type, i.platform)
             if key not in self._spot_memo:
                 self._spot_memo[key] = self._spot(i)
-            return hourly(self._spot_memo[key])
+            return self._spot_memo[key]
         tenancy = {"default": ("Shared", "BoxUsage"), "dedicated": ("Dedicated", "DedicatedUsage")}
         if i.tenancy not in tenancy:
             return None
@@ -143,7 +148,7 @@ class Prices:
             "tenancy": label,
             "capacitystatus": "Used",
         }
-        return hourly(self._price("AmazonEC2", filters, f"{usage}:{i.type}"))
+        return self._price("AmazonEC2", filters, f"{usage}:{i.type}")
 
     def volume(self, v: Volume) -> float | None:
         if v.type not in EBS_USAGE:
